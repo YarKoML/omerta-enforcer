@@ -83,6 +83,19 @@ iptables -t nat -A PREROUTING -i "$BRIDGE_IF" -s "$VPN_SUBNET" -p tcp --dport 53
 netfilter-persistent save
 
 echo "== 6/7 systemd + UI =="
+# фикс boot-race: dnsmasq стартует раньше, чем Docker создаст мост с нашим IP,
+# и умирает с "failed to create listening socket" — drop-in заставляет его ждать
+mkdir -p /etc/systemd/system/dnsmasq.service.d
+cat > /etc/systemd/system/dnsmasq.service.d/omerta-wait-bridge.conf <<EOF
+[Unit]
+After=docker.service
+Wants=docker.service
+
+[Service]
+ExecStartPre=/bin/sh -c 'for i in \$(seq 1 30); do ip -4 addr show $BRIDGE_IF 2>/dev/null | grep -q "$BRIDGE_IP" && exit 0; sleep 2; done; exit 1'
+Restart=on-failure
+RestartSec=5
+EOF
 mkdir -p /opt/blocklist-ui
 install -m 644 "$REPO_DIR/ui/app.py"                       /opt/blocklist-ui/app.py
 install -m 644 "$REPO_DIR/systemd/vpn-blocklist.service"  /etc/systemd/system/

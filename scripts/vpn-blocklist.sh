@@ -13,7 +13,16 @@ fi
 : "${CTR:?нет CTR в $ENV_FILE}"
 : "${VPN_SUBNET:?нет VPN_SUBNET в $ENV_FILE}"
 : "${AWG_IF:?нет AWG_IF в $ENV_FILE}"
+: "${BRIDGE_IF:?нет BRIDGE_IF в $ENV_FILE}"
+: "${BRIDGE_IP:?нет BRIDGE_IP в $ENV_FILE}"
 # =====================================================
+
+# --- self-healing: правила перехвата DNS (восстанавливаются на каждом тике,
+# если что-то смыло их при загрузке) ---
+for proto in udp tcp; do
+  iptables -t nat -C PREROUTING -i "$BRIDGE_IF" -s "$VPN_SUBNET" -p $proto --dport 53 -j DNAT --to-destination "$BRIDGE_IP:53" 2>/dev/null || \
+  iptables -t nat -A PREROUTING -i "$BRIDGE_IF" -s "$VPN_SUBNET" -p $proto --dport 53 -j DNAT --to-destination "$BRIDGE_IP:53"
+done
 
 LIST="/etc/vpn-blocklist.domains"
 IPS="/etc/vpn-blocklist.ips"
