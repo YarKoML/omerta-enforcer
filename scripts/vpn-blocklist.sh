@@ -37,6 +37,8 @@ if [ -f "$QCONF" ]; then . "$QCONF"; fi
 POOL=$(mktemp)
 trap 'rm -f "$POOL"' EXIT
 while read -r domain; do
+  domain="${domain%%#*}"                      # отрезаем хвостовой комментарий
+  domain="$(printf '%s' "$domain" | tr -d '[:space:]')"
   [ -z "$domain" ] && continue
   dig +short A "$domain" @1.1.1.1 | grep -E '^[0-9.]+$' >> "$POOL" || true
 done < "$LIST"
@@ -76,4 +78,37 @@ if [ "$(docker inspect -f '{{.State.Running}}' "$CTR" 2>/dev/null || echo false)
       echo "iptables -A VPN-BLK-C -d $ip -j BLKHIT"
     done
   } | docker exec -i "$CTR" sh -s
+fi
+
+# --- ХОСТ: локальные прокси (Xray, sing-box и подобные) ---
+# Прокси рождает пакеты на хосте: они идут через OUTPUT, а не через FORWARD,
+# поэтому цепочка VPN-BLK их не видит. Если в PROXY_UIDS перечислены uid'ы таких
+# процессов, режем их по тому же пулу через ipset — O(1) на пакет вместо сотен правил.
+PCHAIN="VPN-PROXY"
+PSET="omerta_proxy"
+apply_proxy_block() {
+  ipset create "$PSET" hash:net -exist
+  ipset flush "$PSET"
+  sort -u "$POOL" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(/[0-9]{1,2})?$' | sed 's|/32$||' | while read -r ip; do
+    echo "add $PSET $ip"
+  done | ipset restore -exist
+  iptables -N "$PCHAIN" 2>/dev/null || true
+  iptables -C OUTPUT -j "$PCHAIN" 2>/dev/null || iptables -I OUTPUT 1 -j "$PCHAIN"
+  iptables -F "$PCHAIN"
+  for uid in $PROXY_UIDS; do
+    iptables -A "$PCHAIN" -m owner --uid-owner "$uid" -m set --match-set "$PSET" dst -j DROP
+  done
+}
+
+if [ -n "${PROXY_UIDS:-}" ]; then
+  if command -v ipset >/dev/null; then
+    # сбой здесь не должен валить блок-лист VPN-клиентов — он уже собран выше
+    apply_proxy_block || echo "ПРЕДУПРЕЖДЕНИЕ: блокировка локальных прокси не применилась"
+    echo "Локальные прокси (PROXY_UIDS=$PROXY_UIDS): правил $(iptables -S "$PCHAIN" 2>/dev/null | grep -c DROP || true)"
+  else
+    echo "ПРЕДУПРЕЖДЕНИЕ: PROXY_UIDS задан, но ipset не установлен — прокси не блокируются (apt install ipset)"
+  fi
+elif iptables -S "$PCHAIN" >/dev/null 2>&1; then
+  # выключили: снять правила, оставшиеся с прошлого запуска
+  iptables -F "$PCHAIN"
 fi
