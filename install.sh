@@ -23,6 +23,9 @@ else
   read -rp "IP моста [$DEF_BRIDGE_IP]: " v; BRIDGE_IP="${v:-$DEF_BRIDGE_IP}"
   read -rp "Подсеть моста (CIDR) [$DEF_VPN_SUBNET]: " v; VPN_SUBNET="${v:-$DEF_VPN_SUBNET}"
   read -rp "Туннель внутри контейнера [$DEF_AWG_IF]: " v; AWG_IF="${v:-$DEF_AWG_IF}"
+  echo "Локальные прокси (Xray, sing-box) на этом же сервере? Они ходят мимо FORWARD,"
+  echo "поэтому их блокирует отдельная цепочка. Нужен uid или имя пользователя процесса."
+  read -rp "  uid/имя через пробел (пусто — нет) []: " v; PROXY_UIDS="${v:-}"
 fi
 
 cat > "$ENV_FILE" <<EOF
@@ -32,6 +35,7 @@ BRIDGE_IF="$BRIDGE_IF"
 BRIDGE_IP="$BRIDGE_IP"
 VPN_SUBNET="$VPN_SUBNET"
 AWG_IF="$AWG_IF"
+PROXY_UIDS="${PROXY_UIDS:-}"
 EOF
 chmod 600 "$ENV_FILE"
 echo "Раскладка: контейнер=$CTR, мост=$BRIDGE_IF ($BRIDGE_IP, $VPN_SUBNET), туннель=$AWG_IF"
@@ -43,7 +47,7 @@ fi
 
 echo "== 1/7 Пакеты =="
 apt update
-DEBIAN_FRONTEND=noninteractive apt install -y dnsmasq dnsutils iptables-persistent python3-flask
+DEBIAN_FRONTEND=noninteractive apt install -y dnsmasq dnsutils iptables-persistent python3-flask ipset
 
 echo "== 2/7 Скрипты =="
 install -m 755 "$REPO_DIR/scripts/vpn-blocklist.sh" /usr/local/sbin/vpn-blocklist.sh
@@ -113,6 +117,9 @@ echo
 echo "== 7/7 Проверка =="
 systemctl is-active dnsmasq blocklist-ui.service vpn-blocklist.timer
 echo "Правил в VPN-BLK: $(iptables -S VPN-BLK | tail -n +2 | wc -l)"
+if [ -n "${PROXY_UIDS:-}" ]; then
+  echo "Локальные прокси: PROXY_UIDS=$PROXY_UIDS, правил в VPN-PROXY: $(iptables -S VPN-PROXY 2>/dev/null | grep -c DROP || true)"
+fi
 # функциональный тест: dnsmasq реально отдаёт блок-лист, а не просто active
 if dig +short example.com @"$BRIDGE_IP" | grep -qx 0.0.0.0; then
   echo "DNS-фильтр: OK (example.com -> 0.0.0.0)"
