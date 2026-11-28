@@ -102,6 +102,9 @@ install -m 644 "$REPO_DIR/systemd/vpn-blocklist.service"  /etc/systemd/system/
 install -m 644 "$REPO_DIR/systemd/vpn-blocklist.timer"   /etc/systemd/system/
 install -m 644 "$REPO_DIR/systemd/blocklist-ui.service"  /etc/systemd/system/
 systemctl daemon-reload
+# перечитать конфиг: apt запустил dnsmasq ещё с пустым /etc/dnsmasq.d/,
+# без рестарта блок-лист не активен (REFUSED на запросы)
+dnsmasq --test && systemctl restart dnsmasq
 systemctl enable --now vpn-blocklist.timer
 systemctl start vpn-blocklist.service
 systemctl restart blocklist-ui.service
@@ -110,6 +113,12 @@ echo
 echo "== 7/7 Проверка =="
 systemctl is-active dnsmasq blocklist-ui.service vpn-blocklist.timer
 echo "Правил в VPN-BLK: $(iptables -S VPN-BLK | tail -n +2 | wc -l)"
+# функциональный тест: dnsmasq реально отдаёт блок-лист, а не просто active
+if dig +short example.com @"$BRIDGE_IP" | grep -qx 0.0.0.0; then
+  echo "DNS-фильтр: OK (example.com -> 0.0.0.0)"
+else
+  echo "ВНИМАНИЕ: dnsmasq не отдаёт блок-лист (рестарт не выполнен? см. лог выше)"
+fi
 echo
 echo "Готово. Подключись к VPN и открой: http://$BRIDGE_IP:8800"
 echo "Токен: cat $TOKEN_FILE"
